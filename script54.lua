@@ -676,7 +676,7 @@ do
             local d = SHOTFX.diag
             if not d then d = {} SHOTFX.diag = d end
             d[#d + 1] = tostring(line)
-            if #d > 10 then table.remove(d, 1) end
+            if #d > 40 then table.remove(d, 1) end
         end
         local camState = { before = nil, cam = nil }
         local function restoreCamNow()
@@ -693,7 +693,17 @@ do
             if not okName or not nm then return nil end
             if nm ~= "KazanSPHControl" and not string.find(string.lower(nm), "sph", 1, true) then return nil end
             local targs = table.pack(...)
-            if targs[1] ~= "trigger" then return nil end
+            if not SHOTFX.camSeen then
+                SHOTFX.camSeen = true
+                SHOTFX.diagAdd("cam " .. tostring(nm) .. " " .. tostring(targs[1]))
+            end
+            local a1 = targs[1]
+            local trig = a1 == "trigger" or a1 == "shoot" or a1 == "fire" or a1 == "attack"
+            if not trig and typeof(a1) == "Instance" then
+                local okTool, isTool = pcall(function() return a1:IsA("Tool") end)
+                trig = okTool and isTool
+            end
+            if not trig then return nil end
             local target = a260()
             local cam = workspace.CurrentCamera
             if not target or not cam then return nil end
@@ -801,6 +811,21 @@ do
                 end
                 return nil
             end
+            local function shortVal(v)
+                local t = typeof(v)
+                if t == "Vector3" then
+                    return string.format("V%.1f/%.1f/%.1f|m%.1f", v.X, v.Y, v.Z, v.Magnitude)
+                elseif t == "CFrame" then
+                    local p, l = v.Position, v.LookVector
+                    return string.format("CF%.1f/%.1f/%.1f>%.2f/%.2f/%.2f", p.X, p.Y, p.Z, l.X, l.Y, l.Z)
+                elseif t == "Instance" then
+                    local ok, cls = pcall(function() return v.ClassName end)
+                    return (ok and cls or "Inst") .. ":" .. tostring(v.Name)
+                elseif t == "string" then
+                    return string.sub(v, 1, 20)
+                end
+                return tostring(v)
+            end
             local function rewriteShot(args, toolIdx, tool)
                 local target = a260()
                 if not target then return nil, nil, false end
@@ -819,30 +844,41 @@ do
                         cfs[#cfs + 1] = i
                     end
                 end
-                local oi, di
-                for _, i in ipairs(vecs) do
-                    local v = args[i]
-                    if not oi and (v - camPos).Magnitude < 8 then
-                        oi = i
-                    elseif not di and v.Magnitude < 2 then
-                        di = i
-                    end
-                end
-                if not di and oi then
+                local cframeIdx = cfs[1]
+                local oi
+                if not cframeIdx then
                     for _, i in ipairs(vecs) do
-                        if i > oi then di = i break end
+                        local v = args[i]
+                        if (v - camPos).Magnitude < 8 then oi = i break end
+                    end
+                    if not oi and #vecs > 0 then oi = vecs[1] end
+                end
+                local origin = (cframeIdx and args[cframeIdx].Position)
+                    or (oi and args[oi]) or camPos
+                local dirs, hi, normals = {}, nil, {}
+                for k = 1, #vecs do
+                    local i = vecs[k]
+                    if i ~= oi then
+                        local v = args[i]
+                        if hi then
+                            if v.Magnitude <= 2 then normals[#normals + 1] = i end
+                        elseif v.Magnitude > 2 then
+                            hi = i
+                        else
+                            dirs[#dirs + 1] = i
+                        end
                     end
                 end
-                if not di and #vecs >= 1 and vecs[1] ~= oi and args[vecs[1]].Magnitude < 2 then
-                    di = vecs[1]
-                end
-                local origin = (oi and args[oi]) or camPos
                 local point = a305(target)
                 local delta = point - origin
                 if delta.Magnitude < 0.05 then return nil, nil, false end
                 local dir = delta.Unit
                 local changed = false
-                if di then args[di] = dir; changed = true end
+                for _, i in ipairs(dirs) do args[i] = dir changed = true end
+                if hi then
+                    args[hi] = point changed = true
+                    for _, i in ipairs(normals) do args[i] = -dir end
+                end
                 if #cfs > 0 then
                     args[cfs[1]] = CFrame.lookAt(origin, point)
                     changed = true
@@ -871,10 +907,12 @@ do
                         changed = true
                     end
                 end
+                local dirSet = {}
+                for _, i in ipairs(dirs) do dirSet[i] = true end
                 if #vecs >= 1 then
                     local last = vecs[#vecs]
                     local lv = args[last]
-                    if last ~= oi and last ~= di and typeof(lv) == "Vector3"
+                    if last ~= oi and last ~= hi and not dirSet[last] and typeof(lv) == "Vector3"
                         and lv.Magnitude > 8 and (lv - origin).Magnitude > 5 then
                         args[last] = point
                         changed = true
@@ -885,6 +923,22 @@ do
             local wrapper = nc(function(self, ...)
                 local m = getnamecallmethod and getnamecallmethod() or ""
                 if m == "Fire" or m == "Invoke" then
+                    local fargs = table.pack(...)
+                    pcall(function()
+                        local a1 = fargs[1]
+                        if type(a1) == "string" then
+                            local low = string.lower(a1)
+                            if low == "trigger" or low == "shoot" or low == "fire" or low == "attack" then
+                                SHOTFX.fireNames = SHOTFX.fireNames or {}
+                                local okn, nm = pcall(function() return self.Name end)
+                                local key = (okn and tostring(nm) or "?") .. ":" .. low
+                                if not SHOTFX.fireNames[key] then
+                                    SHOTFX.fireNames[key] = true
+                                    SHOTFX.diagAdd("fire " .. key)
+                                end
+                            end
+                        end
+                    end)
                     local out = autoCam(self, callOld, ...)
                     if out then return table.unpack(out, 1, out.n) end
                 end
@@ -901,6 +955,14 @@ do
                             SHOTFX.diagAdd("seen " .. self:GetFullName() .. " | " .. table.concat(ts, ",") .. " | shot=" .. tostring(toolIdx))
                         end
                     end)
+                    if toolIdx ~= nil and (SHOTFX.payloadDiag or 0) < 4 then
+                        SHOTFX.payloadDiag = (SHOTFX.payloadDiag or 0) + 1
+                        local ps = {}
+                        for i = 1, math.min(args.n, 9) do
+                            ps[#ps + 1] = i .. "=" .. shortVal(args[i])
+                        end
+                        SHOTFX.diagAdd("payload " .. self:GetFullName() .. " {" .. table.concat(ps, " ") .. "}")
+                    end
                     if toolIdx then
                         local tool = toolIdx > 0 and args[toolIdx] or (g.Character and g.Character:FindFirstChildOfClass("Tool"))
                         if tool and tool.Parent == g.Character then
@@ -925,12 +987,39 @@ do
                                     SHOTFX.rewroteOnce = true
                                     pcall(function() print("[quoin] silent rewrite:", target:GetFullName()) end)
                                 end
+                                local who = (target.Parent and target.Parent.Name) or target.Name
+                                local hum = target.Parent and target.Parent:FindFirstChildOfClass("Humanoid")
+                                if hum then
+                                    local hp0 = hum.Health
+                                    task.delay(0.8, function()
+                                        local okH, alive = pcall(function() return hum.Parent ~= nil end)
+                                        if not okH or not alive then
+                                            SHOTFX.confirmed = (SHOTFX.confirmed or 0) + 1
+                                            SHOTFX.diagAdd("confirm " .. tostring(who) .. " dead")
+                                        else
+                                            local hp = hum.Health
+                                            if hp < hp0 - 0.01 then
+                                                SHOTFX.confirmed = (SHOTFX.confirmed or 0) + 1
+                                                SHOTFX.diagAdd(string.format("confirm %s -%.1f", tostring(who), hp0 - hp))
+                                            else
+                                                SHOTFX.missed = (SHOTFX.missed or 0) + 1
+                                                SHOTFX.diagAdd("no-damage " .. tostring(who))
+                                            end
+                                        end
+                                    end)
+                                end
                             end
                             local res
                             if changed then
                                 res = table.pack(callOld(self, table.unpack(args, 1, args.n)))
                             else
                                 res = table.pack(callOld(self, ...))
+                            end
+                            if (SHOTFX.retDiag or 0) < 4 then
+                                SHOTFX.retDiag = (SHOTFX.retDiag or 0) + 1
+                                local ps = {}
+                                for i = 1, math.min(res.n, 5) do ps[#ps + 1] = shortVal(res[i]) end
+                                SHOTFX.diagAdd("ret " .. self.Name .. " {" .. table.concat(ps, " ") .. "}")
                             end
                             SHOTFX.remoteShots = (SHOTFX.remoteShots or 0) + 1
                             local cam = workspace.CurrentCamera
@@ -4712,6 +4801,7 @@ local function syncAimPreview()
         mode = "off"
     end
     aimHookVal.Text = mode .. " " .. tostring(SHOTFX.remoteShots or 0) .. "/" .. tostring(SHOTFX.rewrites or 0)
+        .. "/" .. tostring(SHOTFX.confirmed or 0)
     aimHookVal.TextColor3 = SHOTFX.aimHook and C.accent or (SHOTFX.triggerHook and C.accent2 or C.hurt)
 end
 syncAimPreview()
@@ -4759,7 +4849,9 @@ addAction(pg, "copy diag", function()
         "quoin silent diag",
         "hook=" .. tostring(SHOTFX.aimHook) .. " mode=" .. tostring(SHOTFX.hookMode) .. " err=" .. tostring(SHOTFX.hookErr),
         "trigger=" .. tostring(SHOTFX.triggerHook) .. " shots=" .. tostring(SHOTFX.remoteShots or 0)
-            .. " rewrites=" .. tostring(SHOTFX.rewrites or 0),
+            .. " rewrites=" .. tostring(SHOTFX.rewrites or 0)
+            .. " confirmed=" .. tostring(SHOTFX.confirmed or 0)
+            .. " missed=" .. tostring(SHOTFX.missed or 0),
     }
     for _, s in ipairs(SHOTFX.diag or {}) do lines[#lines + 1] = s end
     local txt = table.concat(lines, "\n")
