@@ -1,4 +1,4 @@
-local a=game:GetService("Players")
+ local a=game:GetService("Players")
 local b=game:GetService("RunService")
 local c=game:GetService("UserInputService")
 local d=game:GetService("TweenService")
@@ -730,9 +730,13 @@ do
             if not res[1] then error(res[2], 0) end
             return table.pack(table.unpack(res, 2, res.n))
         end
-        local slot = { fn = nil }
+        local slot = { fn = nil, wrapper = false }
         local function callOld(self, ...)
-            return slot.fn(self, ...)
+            local fn = slot.fn
+            if type(fn) ~= "function" or fn == slot.wrapper then
+                error("namecall recursion blocked", 0)
+            end
+            return fn(self, ...)
         end
         local ok, mode = pcall(function()
             local gm = getrawmetatable
@@ -920,7 +924,9 @@ do
                 end
                 return target, dir, changed
             end
+            local wrappedHits = 0
             local wrapper = nc(function(self, ...)
+                wrappedHits += 1
                 local m = getnamecallmethod and getnamecallmethod() or ""
                 if m == "Fire" or m == "Invoke" then
                     local fargs = table.pack(...)
@@ -1058,24 +1064,71 @@ do
                 end
                 return callOld(self, ...)
             end)
+            slot.wrapper = wrapper
             local mt = type(gm) == "function" and gm(game) or nil
-            local cur = type(mt) == "table" and rawget(mt, "__namecall") or nil
-            if type(cur) == "function" then
-                slot.fn = cur
-                if type(sr) == "function" then pcall(sr, mt, false) end
-                local aok = pcall(function() mt.__namecall = wrapper end)
-                if type(sr) == "function" then pcall(sr, mt, true) end
-                if aok and rawequal(rawget(mt, "__namecall"), wrapper) then
-                    return "meta"
+            if type(mt) ~= "table" then error("no game metatable") end
+            local gv = nil
+            if type(getgenv) == "function" then
+                local gok, genv = pcall(getgenv)
+                if gok and type(genv) == "table" then gv = genv end
+            end
+            local guard = nil
+            if gv then
+                guard = gv.__quoin_nc_guard
+                if type(guard) ~= "table" then
+                    guard = setmetatable({}, { __mode = "k" })
+                    gv.__quoin_nc_guard = guard
                 end
             end
-            if type(hm) == "function" then
-                slot.fn = cur
-                local prev = hm(game, "__namecall", wrapper)
-                if type(prev) == "function" then slot.fn = prev end
-                if type(slot.fn) == "function" then return "hm" end
-                error("hookmetamethod returned no original")
+            if type(sr) == "function" then pcall(sr, mt, false) end
+            local cur = rawget(mt, "__namecall")
+            local saved = guard and guard[game]
+            if type(saved) == "function" and type(cur) == "function" and not rawequal(cur, saved) then
+                pcall(function() mt.__namecall = saved end)
+                cur = rawget(mt, "__namecall")
             end
+            if type(cur) ~= "function" then
+                if type(sr) == "function" then pcall(sr, mt, true) end
+                error("no __namecall")
+            end
+            local sane = pcall(function() return workspace:GetChildren() end)
+            if not sane then
+                if type(sr) == "function" then pcall(sr, mt, true) end
+                error("old hook is broken, rejoin")
+            end
+            slot.fn = cur
+            if guard then guard[game] = cur end
+            local function active()
+                local before = wrappedHits
+                pcall(function() return workspace:GetChildren() end)
+                return wrappedHits > before
+            end
+            if pcall(function() mt.__namecall = wrapper end) then
+                if type(sr) == "function" then pcall(sr, mt, true) end
+                if active() then return "meta" end
+                if type(sr) == "function" then pcall(sr, mt, false) end
+            end
+            pcall(function() mt.__namecall = cur end)
+            if type(sr) == "function" then pcall(sr, mt, false) end
+            if type(hm) == "function" then
+                local prev = hm(game, "__namecall", wrapper)
+                if type(sr) == "function" then pcall(sr, mt, true) end
+                if type(prev) ~= "function" or rawequal(prev, wrapper) then
+                    if type(sr) == "function" then pcall(sr, mt, false) end
+                    pcall(function() mt.__namecall = cur end)
+                    if type(sr) == "function" then pcall(sr, mt, true) end
+                    slot.fn = cur
+                    error("hookmetamethod returned no original")
+                end
+                slot.fn = prev
+                if active() then return "hm" end
+                if type(sr) == "function" then pcall(sr, mt, false) end
+                pcall(function() mt.__namecall = prev end)
+                if type(sr) == "function" then pcall(sr, mt, true) end
+                slot.fn = cur
+                error("hookmetamethod inactive")
+            end
+            if type(sr) == "function" then pcall(sr, mt, true) end
             error("no __namecall hook api")
         end)
         SHOTFX.hookMode = ok and mode or nil
@@ -1085,35 +1138,16 @@ do
         if not ok then
             pcall(function() warn("[quoin] namecall hook failed: " .. tostring(mode)) end)
         end
-        local hf = hookfunction
-        local cf = clonefunction
-        if type(hf) ~= "function" or type(cf) ~= "function" then
-            local eok, env = pcall(function() return getgenv and getgenv() end)
-            if eok and type(env) == "table" then
-                if type(hf) ~= "function" then hf = env.hookfunction end
-                if type(cf) ~= "function" then cf = env.clonefunction end
-            end
-        end
-        if not SHOTFX.aimHook and type(hf) == "function" and type(cf) == "function" then
-            pcall(function()
-                local probe = Instance.new("BindableEvent")
-                local fireOrig = probe.Fire
-                probe:Destroy()
-                if type(fireOrig) ~= "function" then return end
-                local clone = cf(fireOrig)
-                if type(clone) ~= "function" then return end
-                hf(fireOrig, function(self, ...)
-                    local out = autoCam(self, clone, ...)
-                    if out then return table.unpack(out, 1, out.n) end
-                    return clone(self, ...)
-                end)
-                SHOTFX.triggerHook = true
-            end)
-        end
         task.delay(1.5, function()
             pcall(function()
-                local modeText = SHOTFX.aimHook and tostring(SHOTFX.hookMode or "on")
-                    or (SHOTFX.triggerHook and "cam only" or "off")
+                local modeText
+                if SHOTFX.aimHook then
+                    modeText = tostring(SHOTFX.hookMode or "on")
+                elseif SHOTFX.hookErr then
+                    modeText = "off: " .. tostring(SHOTFX.hookErr)
+                else
+                    modeText = "off"
+                end
                 game:GetService("StarterGui"):SetCore("SendNotification", {
                     Title = "Quoin",
                     Text = "silent hook: " .. modeText,
