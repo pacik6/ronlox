@@ -672,14 +672,73 @@ do
     end
 
     do
-        local ok = pcall(function()
+        function SHOTFX.diagAdd(line)
+            local d = SHOTFX.diag
+            if not d then d = {} SHOTFX.diag = d end
+            d[#d + 1] = tostring(line)
+            if #d > 10 then table.remove(d, 1) end
+        end
+        local camState = { before = nil, cam = nil }
+        local function restoreCamNow()
+            if not camState.before then return end
+            local before, cam = camState.before, camState.cam
+            camState.before, camState.cam = nil, nil
+            if cam and cam.Parent and cam == workspace.CurrentCamera then
+                pcall(function() cam.CFrame = before end)
+            end
+        end
+        local function autoCam(self, call, ...)
+            if not (a38.a43 or a38.a39) then return nil end
+            local okName, nm = pcall(function() return self.Name end)
+            if not okName or not nm then return nil end
+            if nm ~= "KazanSPHControl" and not string.find(string.lower(nm), "sph", 1, true) then return nil end
+            local targs = table.pack(...)
+            if targs[1] ~= "trigger" then return nil end
+            local target = a260()
+            local cam = workspace.CurrentCamera
+            if not target or not cam then return nil end
+            local before = cam.CFrame
+            local point = a305(target)
+            if (point - before.Position).Magnitude <= 0.05 then return nil end
+            if not SHOTFX.triggerOnce then
+                SHOTFX.triggerOnce = true
+                pcall(function() print("[quoin] trigger cam:", target:GetFullName()) end)
+                SHOTFX.diagAdd("trigger " .. target:GetFullName())
+            end
+            if not camState.before then
+                camState.before = before
+                camState.cam = cam
+            end
+            pcall(function() cam.CFrame = CFrame.lookAt(before.Position, point) end)
+            local shotsBefore = SHOTFX.remoteShots or 0
+            local res = table.pack(pcall(call, self, ...))
+            if (SHOTFX.remoteShots or 0) > shotsBefore then
+                restoreCamNow()
+            else
+                task.delay(0.03, restoreCamNow)
+            end
+            if not res[1] then error(res[2], 0) end
+            return table.pack(table.unpack(res, 2, res.n))
+        end
+        local slot = { fn = nil }
+        local function callOld(self, ...)
+            return slot.fn(self, ...)
+        end
+        local ok, mode = pcall(function()
             local gm = getrawmetatable
             local nc = newcclosure
-            if type(gm) ~= "function" or type(nc) ~= "function" then return end
-            local mt = gm(game)
-            if type(mt) ~= "table" then return end
-            local old = rawget(mt, "__namecall")
-            if type(old) ~= "function" then return end
+            local hm = hookmetamethod
+            local sr = setreadonly
+            if type(nc) ~= "function" or type(gm) ~= "function" or type(hm) ~= "function" then
+                local eok, env = pcall(function() return getgenv and getgenv() end)
+                if eok and type(env) == "table" then
+                    if type(nc) ~= "function" then nc = env.newcclosure end
+                    if type(gm) ~= "function" then gm = env.getrawmetatable end
+                    if type(hm) ~= "function" then hm = env.hookmetamethod end
+                    if type(sr) ~= "function" then sr = env.setreadonly end
+                end
+            end
+            if type(nc) ~= "function" then nc = function(f) return f end end
             local function shotRemote(obj)
                 local okc, cls = pcall(function() return obj.ClassName end)
                 if not okc or (cls ~= "RemoteEvent" and cls ~= "UnreliableRemoteEvent" and cls ~= "RemoteFunction") then
@@ -823,52 +882,11 @@ do
                 end
                 return target, dir, changed
             end
-            local camState = { before = nil, cam = nil }
-            local function restoreCamNow()
-                if not camState.before then return end
-                local before, cam = camState.before, camState.cam
-                camState.before, camState.cam = nil, nil
-                if cam and cam.Parent and cam == workspace.CurrentCamera then
-                    pcall(function() cam.CFrame = before end)
-                end
-            end
             local wrapper = nc(function(self, ...)
                 local m = getnamecallmethod and getnamecallmethod() or ""
-                if (m == "Fire" or m == "Invoke") and (a38.a43 or a38.a39) then
-                    local okName, nm = pcall(function() return self.Name end)
-                    if okName and nm and (nm == "KazanSPHControl" or string.find(string.lower(nm), "sph", 1, true)) then
-                        local targs = table.pack(...)
-                        if targs[1] == "trigger" then
-                            local target = a260()
-                            local cam = workspace.CurrentCamera
-                            if target and cam then
-                                local before = cam.CFrame
-                                local point = a305(target)
-                                if (point - before.Position).Magnitude > 0.05 then
-                                    if not SHOTFX.triggerOnce then
-                                        SHOTFX.triggerOnce = true
-                                        pcall(function() print("[quoin] trigger cam:", target:GetFullName()) end)
-                                    end
-                                    if not camState.before then
-                                        camState.before = before
-                                        camState.cam = cam
-                                    end
-                                    pcall(function() cam.CFrame = CFrame.lookAt(before.Position, point) end)
-                                    local shotsBefore = SHOTFX.remoteShots or 0
-                                    local res = table.pack(pcall(old, self, ...))
-                                    if (SHOTFX.remoteShots or 0) > shotsBefore then
-                                        restoreCamNow()
-                                    else
-                                        task.delay(0.03, restoreCamNow)
-                                    end
-                                    if res[1] then
-                                        return table.unpack(res, 2, res.n)
-                                    end
-                                    error(res[2], 0)
-                                end
-                            end
-                        end
-                    end
+                if m == "Fire" or m == "Invoke" then
+                    local out = autoCam(self, callOld, ...)
+                    if out then return table.unpack(out, 1, out.n) end
                 end
                 if (m == "FireServer" or m == "InvokeServer") and shotRemote(self) then
                     local args = table.pack(...)
@@ -880,6 +898,7 @@ do
                             local ts = {}
                             for i = 1, math.min(args.n, 8) do ts[i] = typeof(args[i]) end
                             print("[quoin] remote:", self:GetFullName(), table.concat(ts, ", "), "shot=" .. tostring(toolIdx))
+                            SHOTFX.diagAdd("seen " .. self:GetFullName() .. " | " .. table.concat(ts, ",") .. " | shot=" .. tostring(toolIdx))
                         end
                     end)
                     if toolIdx then
@@ -900,15 +919,18 @@ do
                                     break
                                 end
                             end
-                            if changed and target and not SHOTFX.rewroteOnce then
-                                SHOTFX.rewroteOnce = true
-                                pcall(function() print("[quoin] silent rewrite:", target:GetFullName()) end)
+                            if changed and target then
+                                SHOTFX.rewrites = (SHOTFX.rewrites or 0) + 1
+                                if not SHOTFX.rewroteOnce then
+                                    SHOTFX.rewroteOnce = true
+                                    pcall(function() print("[quoin] silent rewrite:", target:GetFullName()) end)
+                                end
                             end
                             local res
                             if changed then
-                                res = table.pack(old(self, table.unpack(args, 1, args.n)))
+                                res = table.pack(callOld(self, table.unpack(args, 1, args.n)))
                             else
-                                res = table.pack(old(self, ...))
+                                res = table.pack(callOld(self, ...))
                             end
                             SHOTFX.remoteShots = (SHOTFX.remoteShots or 0) + 1
                             local cam = workspace.CurrentCamera
@@ -933,6 +955,7 @@ do
                                 local ts = {}
                                 for i = 1, math.min(args.n, 8) do ts[i] = typeof(args[i]) end
                                 print("[quoin] skip remote:", self:GetFullName(), table.concat(ts, ", "))
+                                SHOTFX.diagAdd("skip " .. self:GetFullName() .. " | " .. table.concat(ts, ","))
                             end
                         end)
                     end
@@ -944,15 +967,71 @@ do
                         SHOTFX.hush((...))
                     end
                 end
-                return old(self, ...)
+                return callOld(self, ...)
             end)
-            if type(setreadonly) == "function" then pcall(setreadonly, mt, false) end
-            mt.__namecall = wrapper
-            if type(setreadonly) == "function" then pcall(setreadonly, mt, true) end
-            SHOTFX.gateHook = true
-            SHOTFX.aimHook = true
+            local mt = type(gm) == "function" and gm(game) or nil
+            local cur = type(mt) == "table" and rawget(mt, "__namecall") or nil
+            if type(cur) == "function" then
+                slot.fn = cur
+                if type(sr) == "function" then pcall(sr, mt, false) end
+                local aok = pcall(function() mt.__namecall = wrapper end)
+                if type(sr) == "function" then pcall(sr, mt, true) end
+                if aok and rawequal(rawget(mt, "__namecall"), wrapper) then
+                    return "meta"
+                end
+            end
+            if type(hm) == "function" then
+                slot.fn = cur
+                local prev = hm(game, "__namecall", wrapper)
+                if type(prev) == "function" then slot.fn = prev end
+                if type(slot.fn) == "function" then return "hm" end
+                error("hookmetamethod returned no original")
+            end
+            error("no __namecall hook api")
         end)
-        if not ok then SHOTFX.gateHook = false SHOTFX.aimHook = false end
+        SHOTFX.hookMode = ok and mode or nil
+        SHOTFX.hookErr = ok and nil or tostring(mode)
+        SHOTFX.gateHook = ok
+        SHOTFX.aimHook = ok
+        if not ok then
+            pcall(function() warn("[quoin] namecall hook failed: " .. tostring(mode)) end)
+        end
+        local hf = hookfunction
+        local cf = clonefunction
+        if type(hf) ~= "function" or type(cf) ~= "function" then
+            local eok, env = pcall(function() return getgenv and getgenv() end)
+            if eok and type(env) == "table" then
+                if type(hf) ~= "function" then hf = env.hookfunction end
+                if type(cf) ~= "function" then cf = env.clonefunction end
+            end
+        end
+        if not SHOTFX.aimHook and type(hf) == "function" and type(cf) == "function" then
+            pcall(function()
+                local probe = Instance.new("BindableEvent")
+                local fireOrig = probe.Fire
+                probe:Destroy()
+                if type(fireOrig) ~= "function" then return end
+                local clone = cf(fireOrig)
+                if type(clone) ~= "function" then return end
+                hf(fireOrig, function(self, ...)
+                    local out = autoCam(self, clone, ...)
+                    if out then return table.unpack(out, 1, out.n) end
+                    return clone(self, ...)
+                end)
+                SHOTFX.triggerHook = true
+            end)
+        end
+        task.delay(1.5, function()
+            pcall(function()
+                local modeText = SHOTFX.aimHook and tostring(SHOTFX.hookMode or "on")
+                    or (SHOTFX.triggerHook and "cam only" or "off")
+                game:GetService("StarterGui"):SetCore("SendNotification", {
+                    Title = "Quoin",
+                    Text = "silent hook: " .. modeText,
+                    Duration = 6,
+                })
+            end)
+        end)
     end
 
     local function has(s, ...)
@@ -4582,9 +4661,9 @@ end
 
 pg = page("Aimbot")
 do
-local aimCard, aimBody = addCard(pg, "наведение", "silent · exact head · any range", 128)
+local aimCard, aimBody = addCard(pg, "наведение", "silent · exact head · any range", 146)
 local aimInfo = new("Frame", {
-    Size = UDim2.new(1, 0, 0, 76), BackgroundTransparency = 1,
+    Size = UDim2.new(1, 0, 0, 94), BackgroundTransparency = 1,
     LayoutOrder = 1, ZIndex = 6,
 }, aimBody)
 new("UIListLayout", {
@@ -4616,6 +4695,7 @@ local aimModeVal = aimInfoRow(1, "режим", tostring(a22.a34), C.mut)
 local aimPartVal = aimInfoRow(2, "часть", tostring(a22.a29), C.mut)
 local aimFovVal = aimInfoRow(3, "fov", tostring(a22.a25), C.mut)
 local aimRangeVal = aimInfoRow(4, "range", tostring(a22.a26), C.mut)
+local aimHookVal = aimInfoRow(5, "hook", "…", C.mut)
 local function syncAimPreview()
     aimModeVal.Text = tostring(a22.a34)
     aimPartVal.Text = tostring(a22.a29)
@@ -4623,6 +4703,16 @@ local function syncAimPreview()
     aimRangeVal.Text = tostring(a22.a26)
     aimFovVal.TextColor3 = a22.a37 and C.accent or C.mut
     aimRangeVal.TextColor3 = a22.a32 and C.accent2 or C.mut
+    local mode
+    if SHOTFX.aimHook then
+        mode = SHOTFX.hookMode == "meta" and "meta" or "hm"
+    elseif SHOTFX.triggerHook then
+        mode = "cam"
+    else
+        mode = "off"
+    end
+    aimHookVal.Text = mode .. " " .. tostring(SHOTFX.remoteShots or 0) .. "/" .. tostring(SHOTFX.rewrites or 0)
+    aimHookVal.TextColor3 = SHOTFX.aimHook and C.accent or (SHOTFX.triggerHook and C.accent2 or C.hurt)
 end
 syncAimPreview()
 FX.syncAimPreview = syncAimPreview
@@ -4663,6 +4753,29 @@ addSlider(pg, "down", 0, 2, function() return a38.a44 end, function(v) a38.a44 =
 addSlider(pg, "up", 0, 5, function() return a38.a45 end, function(v) a38.a45 = v end, 2)
 addToggle(pg, "ping predict", nil, function() return a38.a49 end, function(v) a38.a49 = v end)
 addSlider(pg, "aim ping 0=auto", 0, 400, function() return a38.a50 end, function(v) a38.a50 = v end)
+addSection(pg, "diag")
+addAction(pg, "copy diag", function()
+    local lines = {
+        "quoin silent diag",
+        "hook=" .. tostring(SHOTFX.aimHook) .. " mode=" .. tostring(SHOTFX.hookMode) .. " err=" .. tostring(SHOTFX.hookErr),
+        "trigger=" .. tostring(SHOTFX.triggerHook) .. " shots=" .. tostring(SHOTFX.remoteShots or 0)
+            .. " rewrites=" .. tostring(SHOTFX.rewrites or 0),
+    }
+    for _, s in ipairs(SHOTFX.diag or {}) do lines[#lines + 1] = s end
+    local txt = table.concat(lines, "\n")
+    local cb = setclipboard
+    if type(cb) ~= "function" then
+        local eok, env = pcall(function() return getgenv and getgenv() end)
+        if eok and type(env) == "table" then cb = env.setclipboard end
+    end
+    if type(cb) == "function" then
+        pcall(cb, txt)
+        pcall(UIX.notify, "diag", "скопировано в буфер обмена", "info")
+    else
+        pcall(function() print(txt) end)
+        pcall(UIX.notify, "diag", "нет setclipboard · смотри консоль", "warn")
+    end
+end)
 
 pg = page("Target")
 do
