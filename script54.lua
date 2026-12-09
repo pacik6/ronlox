@@ -1,4 +1,36 @@
- local a=game:GetService("Players")
+ -- ===== SESSION PREFLIGHT =====
+do
+    local ok, err = pcall(function() return game:GetService("Players") end)
+    if not ok then
+        local recovered = false
+        pcall(function()
+            local gv
+            if type(getgenv) == "function" then
+                local gok, genv = pcall(getgenv)
+                if gok then gv = genv end
+            end
+            local guard = type(gv) == "table" and gv.__quoin_nc_guard or nil
+            local saved = type(guard) == "table" and guard[game] or nil
+            local mt = type(getrawmetatable) == "function" and getrawmetatable(game) or nil
+            if type(saved) == "function" and type(mt) == "table" then
+                if type(setreadonly) == "function" then pcall(setreadonly, mt, false) end
+                local aok = pcall(function() mt.__namecall = saved end)
+                if type(setreadonly) == "function" then pcall(setreadonly, mt, true) end
+                if aok then
+                    recovered = pcall(function() return game:GetService("Players") end)
+                end
+            end
+        end)
+        if not recovered then
+            warn("[quoin] namecall is broken in this session: " .. tostring(err))
+            warn("[quoin] fully close Roblox, reopen it, disable autoexec of the old build, then run this file once.")
+            return
+        end
+        print("[quoin] restored original namecall from guard")
+    end
+end
+print("[quoin] build nc3")
+local a=game:GetService("Players")
 local b=game:GetService("RunService")
 local c=game:GetService("UserInputService")
 local d=game:GetService("TweenService")
@@ -774,6 +806,36 @@ do
                 end
                 return false
             end
+            local function isGunTool(tool)
+                if not tool then return false end
+                local n = string.lower(tool.Name)
+                if n:find("gun", 1, true) or n:find("sph", 1, true) or n:find("weapon", 1, true)
+                    or n:find("pistol", 1, true) or n:find("rifle", 1, true)
+                    or n:find("макар", 1, true) or n:find("обрез", 1, true)
+                    or n:find("акс", 1, true) or n:find("ak", 1, true) then
+                    return true
+                end
+                local ok1, v1 = pcall(function() return tool:GetAttribute("SPH_Weapon") end)
+                if ok1 and v1 ~= nil and v1 ~= false then return true end
+                local ok2, v2 = pcall(function() return tool:GetAttribute("WeaponType") end)
+                return ok2 and v2 ~= nil and v2 ~= false
+            end
+            local function strongShot(obj)
+                local n = string.lower(obj.Name)
+                if n:find("combat", 1, true) or n:find("sph", 1, true)
+                    or n:find("gun", 1, true) or n:find("weapon", 1, true)
+                    or n:find("shoot", 1, true) or n:find("shot", 1, true) then
+                    return true
+                end
+                local node = obj.Parent
+                for _ = 1, 4 do
+                    if not node then break end
+                    local pn = string.lower(node.Name)
+                    if pn == "remotes" or pn == "kazan" or pn == "sph" then return true end
+                    node = node.Parent
+                end
+                return false
+            end
             local function shotInfo(obj, args)
                 local toolIdx
                 for i = 1, math.min(args.n, 5) do
@@ -924,6 +986,107 @@ do
                 end
                 return target, dir, changed
             end
+            local function handleShot(self, call, ...)
+                local args = table.pack(...)
+                local toolIdx = shotInfo(self, args)
+                if not toolIdx then
+                    local eq = g.Character and g.Character:FindFirstChildOfClass("Tool")
+                    if strongShot(self) and isGunTool(eq) then
+                        for i = 1, args.n do
+                            local t = typeof(args[i])
+                            if t == "Vector3" or t == "CFrame"
+                                or (t == "Instance" and args[i]:IsA("BasePart")) then
+                                toolIdx = 0
+                                break
+                            end
+                        end
+                    end
+                end
+                pcall(function()
+                    SHOTFX.seen = SHOTFX.seen or setmetatable({}, { __mode = "k" })
+                    if not SHOTFX.seen[self] then
+                        SHOTFX.seen[self] = true
+                        local ts = {}
+                        for i = 1, math.min(args.n, 8) do ts[i] = typeof(args[i]) end
+                        print("[quoin] remote:", self:GetFullName(), table.concat(ts, ", "), "shot=" .. tostring(toolIdx))
+                        SHOTFX.diagAdd("seen " .. self:GetFullName() .. " | " .. table.concat(ts, ",") .. " | shot=" .. tostring(toolIdx))
+                    end
+                end)
+                if toolIdx ~= nil and (SHOTFX.payloadDiag or 0) < 4 then
+                    SHOTFX.payloadDiag = (SHOTFX.payloadDiag or 0) + 1
+                    local ps = {}
+                    for i = 1, math.min(args.n, 9) do
+                        ps[#ps + 1] = i .. "=" .. shortVal(args[i])
+                    end
+                    SHOTFX.diagAdd("payload " .. self:GetFullName() .. " {" .. table.concat(ps, " ") .. "}")
+                end
+                if toolIdx then
+                    local tool = toolIdx > 0 and args[toolIdx] or (g.Character and g.Character:FindFirstChildOfClass("Tool"))
+                    if tool and tool.Parent == g.Character then
+                        local target, dir, changed
+                        if a38.a43 or a38.a39 then
+                            target, dir, changed = rewriteShot(args, toolIdx, tool)
+                        end
+                        local hitPart, hitPos
+                        for i = (toolIdx > 0 and toolIdx or 0) + 1, args.n do
+                            local v = args[i]
+                            if typeof(v) == "Instance" and v ~= tool and not v:IsDescendantOf(tool) and v:IsA("BasePart") then
+                                hitPart = v
+                                if i + 1 <= args.n and typeof(args[i + 1]) == "Vector3" then
+                                    hitPos = args[i + 1]
+                                end
+                                break
+                            end
+                        end
+                        if changed and target then
+                            SHOTFX.rewrites = (SHOTFX.rewrites or 0) + 1
+                            if not SHOTFX.rewroteOnce then
+                                SHOTFX.rewroteOnce = true
+                                pcall(function() print("[quoin] silent rewrite:", target:GetFullName()) end)
+                            end
+                            local who = (target.Parent and target.Parent.Name) or target.Name
+                            local hum = target.Parent and target.Parent:FindFirstChildOfClass("Humanoid")
+                            if hum then
+                                local hp0 = hum.Health
+                                task.delay(0.8, function()
+                                    local okH, alive = pcall(function() return hum.Parent ~= nil end)
+                                    if not okH or not alive then
+                                        SHOTFX.confirmed = (SHOTFX.confirmed or 0) + 1
+                                        SHOTFX.diagAdd("confirm " .. tostring(who) .. " dead")
+                                    else
+                                        local hp = hum.Health
+                                        if hp < hp0 - 0.01 then
+                                            SHOTFX.confirmed = (SHOTFX.confirmed or 0) + 1
+                                            SHOTFX.diagAdd(string.format("confirm %s -%.1f", tostring(who), hp0 - hp))
+                                        else
+                                            SHOTFX.missed = (SHOTFX.missed or 0) + 1
+                                            SHOTFX.diagAdd("no-damage " .. tostring(who))
+                                        end
+                                    end
+                                end)
+                            end
+                        end
+                        local res
+                        if changed then
+                            res = table.pack(call(self, table.unpack(args, 1, args.n)))
+                        else
+                            res = table.pack(call(self, ...))
+                        end
+                        if (SHOTFX.retDiag or 0) < 4 then
+                            SHOTFX.retDiag = (SHOTFX.retDiag or 0) + 1
+                            local ps = {}
+                            for i = 1, math.min(res.n, 5) do ps[#ps + 1] = shortVal(res[i]) end
+                            SHOTFX.diagAdd("ret " .. self.Name .. " {" .. table.concat(ps, " ") .. "}")
+                        end
+                        SHOTFX.remoteShots = (SHOTFX.remoteShots or 0) + 1
+                        local cam = workspace.CurrentCamera
+                        local fxDir = dir or (cam and cam.CFrame.LookVector) or Vector3.new(0, 0, -1)
+                        pcall(SHOTFX.fire, changed and target or nil, fxDir, hitPos, hitPart)
+                        return true, res
+                    end
+                end
+                return false
+            end
             local wrappedHits = 0
             local wrapper = nc(function(self, ...)
                 wrappedHits += 1
@@ -949,91 +1112,8 @@ do
                     if out then return table.unpack(out, 1, out.n) end
                 end
                 if (m == "FireServer" or m == "InvokeServer") and shotRemote(self) then
-                    local args = table.pack(...)
-                    local toolIdx = shotInfo(self, args)
-                    pcall(function()
-                        SHOTFX.seen = SHOTFX.seen or setmetatable({}, { __mode = "k" })
-                        if not SHOTFX.seen[self] then
-                            SHOTFX.seen[self] = true
-                            local ts = {}
-                            for i = 1, math.min(args.n, 8) do ts[i] = typeof(args[i]) end
-                            print("[quoin] remote:", self:GetFullName(), table.concat(ts, ", "), "shot=" .. tostring(toolIdx))
-                            SHOTFX.diagAdd("seen " .. self:GetFullName() .. " | " .. table.concat(ts, ",") .. " | shot=" .. tostring(toolIdx))
-                        end
-                    end)
-                    if toolIdx ~= nil and (SHOTFX.payloadDiag or 0) < 4 then
-                        SHOTFX.payloadDiag = (SHOTFX.payloadDiag or 0) + 1
-                        local ps = {}
-                        for i = 1, math.min(args.n, 9) do
-                            ps[#ps + 1] = i .. "=" .. shortVal(args[i])
-                        end
-                        SHOTFX.diagAdd("payload " .. self:GetFullName() .. " {" .. table.concat(ps, " ") .. "}")
-                    end
-                    if toolIdx then
-                        local tool = toolIdx > 0 and args[toolIdx] or (g.Character and g.Character:FindFirstChildOfClass("Tool"))
-                        if tool and tool.Parent == g.Character then
-                            local target, dir, changed
-                            if a38.a43 or a38.a39 then
-                                target, dir, changed = rewriteShot(args, toolIdx, tool)
-                            end
-                            local hitPart, hitPos
-                            for i = (toolIdx > 0 and toolIdx or 0) + 1, args.n do
-                                local v = args[i]
-                                if typeof(v) == "Instance" and v ~= tool and not v:IsDescendantOf(tool) and v:IsA("BasePart") then
-                                    hitPart = v
-                                    if i + 1 <= args.n and typeof(args[i + 1]) == "Vector3" then
-                                        hitPos = args[i + 1]
-                                    end
-                                    break
-                                end
-                            end
-                            if changed and target then
-                                SHOTFX.rewrites = (SHOTFX.rewrites or 0) + 1
-                                if not SHOTFX.rewroteOnce then
-                                    SHOTFX.rewroteOnce = true
-                                    pcall(function() print("[quoin] silent rewrite:", target:GetFullName()) end)
-                                end
-                                local who = (target.Parent and target.Parent.Name) or target.Name
-                                local hum = target.Parent and target.Parent:FindFirstChildOfClass("Humanoid")
-                                if hum then
-                                    local hp0 = hum.Health
-                                    task.delay(0.8, function()
-                                        local okH, alive = pcall(function() return hum.Parent ~= nil end)
-                                        if not okH or not alive then
-                                            SHOTFX.confirmed = (SHOTFX.confirmed or 0) + 1
-                                            SHOTFX.diagAdd("confirm " .. tostring(who) .. " dead")
-                                        else
-                                            local hp = hum.Health
-                                            if hp < hp0 - 0.01 then
-                                                SHOTFX.confirmed = (SHOTFX.confirmed or 0) + 1
-                                                SHOTFX.diagAdd(string.format("confirm %s -%.1f", tostring(who), hp0 - hp))
-                                            else
-                                                SHOTFX.missed = (SHOTFX.missed or 0) + 1
-                                                SHOTFX.diagAdd("no-damage " .. tostring(who))
-                                            end
-                                        end
-                                    end)
-                                end
-                            end
-                            local res
-                            if changed then
-                                res = table.pack(callOld(self, table.unpack(args, 1, args.n)))
-                            else
-                                res = table.pack(callOld(self, ...))
-                            end
-                            if (SHOTFX.retDiag or 0) < 4 then
-                                SHOTFX.retDiag = (SHOTFX.retDiag or 0) + 1
-                                local ps = {}
-                                for i = 1, math.min(res.n, 5) do ps[#ps + 1] = shortVal(res[i]) end
-                                SHOTFX.diagAdd("ret " .. self.Name .. " {" .. table.concat(ps, " ") .. "}")
-                            end
-                            SHOTFX.remoteShots = (SHOTFX.remoteShots or 0) + 1
-                            local cam = workspace.CurrentCamera
-                            local fxDir = dir or (cam and cam.CFrame.LookVector) or Vector3.new(0, 0, -1)
-                            pcall(SHOTFX.fire, changed and target or nil, fxDir, hitPos, hitPart)
-                            return table.unpack(res, 1, res.n)
-                        end
-                    end
+                    local handled, res = handleShot(self, callOld, ...)
+                    if handled then return table.unpack(res, 1, res.n) end
                 end
                 if (m == "FireServer" or m == "InvokeServer") and not shotRemote(self) then
                     local args = table.pack(...)
@@ -1065,6 +1145,7 @@ do
                 return callOld(self, ...)
             end)
             slot.wrapper = wrapper
+            local function installNamecall()
             local mt = type(gm) == "function" and gm(game) or nil
             if type(mt) ~= "table" then error("no game metatable") end
             local gv = nil
@@ -1123,18 +1204,182 @@ do
                 slot.fn = prev
                 if active() then return "hm" end
                 if type(sr) == "function" then pcall(sr, mt, false) end
-                pcall(function() mt.__namecall = prev end)
+                pcall(function() mt.__namecall = cur end)
                 if type(sr) == "function" then pcall(sr, mt, true) end
                 slot.fn = cur
                 error("hookmetamethod inactive")
             end
             if type(sr) == "function" then pcall(sr, mt, true) end
             error("no __namecall hook api")
+            end
+            local function tryMethodHook()
+                local hf = hookfunction
+                local cf = clonefunction
+                if type(hf) ~= "function" or type(cf) ~= "function" then
+                    local eok, env = pcall(function() return getgenv and getgenv() end)
+                    if eok and type(env) == "table" then
+                        if type(hf) ~= "function" then hf = env.hookfunction end
+                        if type(cf) ~= "function" then cf = env.clonefunction end
+                    end
+                end
+                local probe = Instance.new("RemoteEvent")
+                local fireOrig, invokeOrig
+                pcall(function()
+                    fireOrig = probe.FireServer
+                    invokeOrig = probe.InvokeServer
+                end)
+                pcall(function()
+                    local gmt = type(gm) == "function" and gm(game) or nil
+                    local rmt = type(gm) == "function" and gm(probe) or nil
+                    SHOTFX.mtSame = rawequal(gmt, rmt)
+                end)
+                local function make(orig, label)
+                    local cok, backup = pcall(cf, orig)
+                    if not cok or type(backup) ~= "function" or rawequal(backup, orig) then
+                        return nil, "clone " .. label
+                    end
+                    local original = backup
+                    local function hooked(self, ...)
+                        local margs = table.pack(...)
+                        if (SHOTFX.methodLog or 0) < 24 then
+                            local interesting = false
+                            for i = 1, math.min(margs.n, 8) do
+                                local t = typeof(margs[i])
+                                if t == "Vector3" or t == "CFrame" then
+                                    interesting = true
+                                elseif t == "Instance" then
+                                    local okA, isA = pcall(function()
+                                        local v = margs[i]
+                                        return v:IsA("Tool") or v:IsA("BasePart")
+                                    end)
+                                    if okA and isA then interesting = true end
+                                end
+                            end
+                            if interesting then
+                                SHOTFX.methodLog = (SHOTFX.methodLog or 0) + 1
+                                pcall(function()
+                                    local nm = self:GetFullName()
+                                    local ts = {}
+                                    for i = 1, math.min(margs.n, 8) do ts[i] = typeof(margs[i]) end
+                                    print("[quoin] method:", nm, table.concat(ts, ", "))
+                                    SHOTFX.diagAdd("method " .. nm .. " | " .. table.concat(ts, ","))
+                                end)
+                            end
+                        end
+                        if (a38.a43 or a38.a39) and shotRemote(self) then
+                            local handled, res = handleShot(self, original, table.unpack(margs, 1, margs.n))
+                            if handled then return table.unpack(res, 1, res.n) end
+                        end
+                        return original(self, ...)
+                    end
+                    local hok, ret = pcall(hf, orig, hooked)
+                    if not hok then return nil, tostring(ret) end
+                    pcall(function() print("[quoin] method hook:", label) end)
+                    if type(ret) == "function" and not rawequal(ret, orig) and not rawequal(ret, hooked) then
+                        original = ret
+                    end
+                    return hooked
+                end
+                local got = false
+                local errs = {}
+                if type(hf) ~= "function" or type(cf) ~= "function" then
+                    errs[#errs + 1] = "no hookfunction/clonefunction"
+                else
+                    if type(fireOrig) == "function" then
+                        local h, e = make(fireOrig, "FireServer")
+                        if h then
+                            got = true
+                            SHOTFX.methodMode = "FireServer"
+                        else
+                            errs[#errs + 1] = tostring(e)
+                        end
+                    end
+                    if type(invokeOrig) == "function" and not rawequal(invokeOrig, fireOrig) then
+                        local h, e = make(invokeOrig, "InvokeServer")
+                        if h then
+                            got = true
+                            SHOTFX.methodMode = "InvokeServer"
+                        else
+                            errs[#errs + 1] = tostring(e)
+                        end
+                    end
+                end
+                if got then
+                    pcall(function() probe:Destroy() end)
+                    return "method"
+                end
+                local gmt, rmt
+                pcall(function()
+                    if type(gm) == "function" then
+                        gmt = gm(game)
+                        rmt = gm(probe)
+                    end
+                end)
+                if type(rmt) == "table" and not rawequal(rmt, gmt) then
+                    local gv2 = nil
+                    if type(getgenv) == "function" then
+                        local gok2, genv2 = pcall(getgenv)
+                        if gok2 and type(genv2) == "table" then gv2 = genv2 end
+                    end
+                    local guard2 = nil
+                    if gv2 then
+                        guard2 = gv2.__quoin_nc_guard
+                        if type(guard2) ~= "table" then
+                            guard2 = setmetatable({}, { __mode = "k" })
+                            gv2.__quoin_nc_guard = guard2
+                        end
+                    end
+                    local rcur = rawget(rmt, "__namecall")
+                    local rsaved = guard2 and guard2[rmt]
+                    if type(rsaved) == "function" and type(rcur) == "function" and not rawequal(rcur, rsaved) then
+                        if type(sr) == "function" then pcall(sr, rmt, false) end
+                        pcall(function() rmt.__namecall = rsaved end)
+                        if type(sr) == "function" then pcall(sr, rmt, true) end
+                        rcur = rawget(rmt, "__namecall")
+                    end
+                    if type(rcur) == "function" then
+                        local prevSlot = slot.fn
+                        slot.fn = rcur
+                        if guard2 then guard2[rmt] = rcur end
+                        if type(sr) == "function" then pcall(sr, rmt, false) end
+                        local assigned = pcall(function() rmt.__namecall = wrapper end)
+                        if assigned then
+                            local before = wrappedHits
+                            local cok, kids = pcall(function() return probe:GetChildren() end)
+                            if wrappedHits > before and cok and type(kids) == "table" then
+                                if type(sr) == "function" then pcall(sr, rmt, true) end
+                                SHOTFX.rmtProbe = probe
+                                SHOTFX.methodMode = "remoteMeta"
+                                return "rmeta"
+                            end
+                        end
+                        pcall(function() rmt.__namecall = rcur end)
+                        if type(sr) == "function" then pcall(sr, rmt, true) end
+                        slot.fn = prevSlot
+                        errs[#errs + 1] = "rmeta inactive"
+                    else
+                        errs[#errs + 1] = "rmeta no namecall"
+                    end
+                else
+                    errs[#errs + 1] = "rmeta same"
+                end
+                pcall(function() probe:Destroy() end)
+                if #errs == 0 then errs[1] = "no method hook" end
+                error(table.concat(errs, " / "))
+            end
+            local nok, nmode = pcall(installNamecall)
+            if nok then return nmode end
+            local mok, mmode = pcall(tryMethodHook)
+            if mok then return mmode end
+            error("namecall: " .. tostring(nmode) .. " | method: " .. tostring(mmode))
         end)
         SHOTFX.hookMode = ok and mode or nil
         SHOTFX.hookErr = ok and nil or tostring(mode)
         SHOTFX.gateHook = ok
         SHOTFX.aimHook = ok
+        pcall(function()
+            print("[quoin] hook mode: " .. tostring(SHOTFX.hookMode) .. " err: " .. tostring(SHOTFX.hookErr))
+        end)
         if not ok then
             pcall(function() warn("[quoin] namecall hook failed: " .. tostring(mode)) end)
         end
@@ -1143,6 +1388,8 @@ do
                 local modeText
                 if SHOTFX.aimHook then
                     modeText = tostring(SHOTFX.hookMode or "on")
+                elseif SHOTFX.triggerHook then
+                    modeText = "cam"
                 elseif SHOTFX.hookErr then
                     modeText = "off: " .. tostring(SHOTFX.hookErr)
                 else
@@ -1422,6 +1669,16 @@ local function a276()
                 local function hooked(...)
                     if busy then return end
                     busy=true
+                    if (SHOTFX.fireArgDiag or 0) < 3 then
+                        SHOTFX.fireArgDiag = (SHOTFX.fireArgDiag or 0) + 1
+                        local p = table.pack(...)
+                        pcall(function()
+                            local ts = {}
+                            for i = 1, math.min(p.n, 8) do ts[i] = typeof(p[i]) end
+                            print("[quoin] modfire:", table.concat(ts, ", "))
+                            SHOTFX.diagAdd("modfire {" .. table.concat(ts, ",") .. "}")
+                        end)
+                    end
                     local owner=tbl
                     local target,dir,cam,before
                     if (a38.a39 or a38.a43) and not SHOTFX.aimHook then
@@ -1497,6 +1754,11 @@ local function a276()
                 a500[hooked]=hooked
                 if rawget(tbl,"fire")==cur then pcall(rawset,tbl,"fire",hooked) end
                 a275=hooked
+                if not SHOTFX.triggerHook then
+                    SHOTFX.triggerHook = true
+                    pcall(function() print("[quoin] module fire hook: on") end)
+                    pcall(function() SHOTFX.diagAdd("module fire on") end)
+                end
             end
         end
     end
@@ -4828,7 +5090,12 @@ local function syncAimPreview()
     aimRangeVal.TextColor3 = a22.a32 and C.accent2 or C.mut
     local mode
     if SHOTFX.aimHook then
-        mode = SHOTFX.hookMode == "meta" and "meta" or "hm"
+        mode = tostring(SHOTFX.hookMode or "on")
+        if SHOTFX.hookMode == "method" and SHOTFX.methodMode then
+            mode = "method:" .. tostring(SHOTFX.methodMode)
+        elseif SHOTFX.hookMode == "rmeta" then
+            mode = "rmeta"
+        end
     elseif SHOTFX.triggerHook then
         mode = "cam"
     else
@@ -4881,7 +5148,9 @@ addSection(pg, "diag")
 addAction(pg, "copy diag", function()
     local lines = {
         "quoin silent diag",
-        "hook=" .. tostring(SHOTFX.aimHook) .. " mode=" .. tostring(SHOTFX.hookMode) .. " err=" .. tostring(SHOTFX.hookErr),
+        "hook=" .. tostring(SHOTFX.aimHook) .. " mode=" .. tostring(SHOTFX.hookMode)
+            .. " method=" .. tostring(SHOTFX.methodMode) .. " mtsame=" .. tostring(SHOTFX.mtSame)
+            .. " err=" .. tostring(SHOTFX.hookErr),
         "trigger=" .. tostring(SHOTFX.triggerHook) .. " shots=" .. tostring(SHOTFX.remoteShots or 0)
             .. " rewrites=" .. tostring(SHOTFX.rewrites or 0)
             .. " confirmed=" .. tostring(SHOTFX.confirmed or 0)
