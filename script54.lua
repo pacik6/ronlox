@@ -707,27 +707,31 @@ do
                     local v = args[i]
                     if typeof(v) == "Instance" and v:IsA("Tool") then toolIdx = i break end
                 end
-                local hasVec = false
+                local hasVec, hasPart = false, false
                 for i = 1, args.n do
-                    if i ~= toolIdx and (typeof(args[i]) == "Vector3" or typeof(args[i]) == "CFrame") then
-                        hasVec = true
-                        break
+                    if i ~= toolIdx then
+                        local t = typeof(args[i])
+                        if t == "Vector3" or t == "CFrame" then hasVec = true end
+                        if t == "Instance" and args[i]:IsA("BasePart") then hasPart = true end
                     end
                 end
-                if not hasVec then return nil end
                 local action = args[1]
-                if type(action) == "string" then
-                    local low = string.lower(action)
-                    if low == "reload" or low == "reloadcancel" or low == "equip"
-                        or low == "unequip" or low == "inspect" or low == "aim" then
+                local low = type(action) == "string" and string.lower(action) or nil
+                if low then
+                    if low:find("reload", 1, true) or low:find("equip", 1, true)
+                        or low:find("aim", 1, true) or low:find("inspect", 1, true) then
                         return nil
                     end
                     if low:find("fire", 1, true) or low:find("shoot", 1, true)
                         or low:find("attack", 1, true) or low:find("shot", 1, true) then
-                        return toolIdx or 0
+                        if hasVec or hasPart then return toolIdx or 0 end
+                        return nil
+                    end
+                    if toolIdx and hasPart and (low == "hit" or low == "damage" or low:find("damage", 1, true)) then
+                        return toolIdx
                     end
                 end
-                if toolIdx then
+                if toolIdx and hasVec and not low then
                     local n = string.lower(obj.Name)
                     if obj.Name == "Combat" or n:find("combat", 1, true)
                         or n:find("sph", 1, true) or n:find("gun", 1, true)
@@ -743,11 +747,7 @@ do
                 if not target then return nil, nil, false end
                 local cam = workspace.CurrentCamera
                 if not cam then return nil, nil, false end
-                local origin = cam.CFrame.Position
-                local point = a305(target)
-                local delta = point - origin
-                if delta.Magnitude < 0.05 then return nil, nil, false end
-                local dir = delta.Unit
+                local camPos = cam.CFrame.Position
                 local vecs, insts, cfs = {}, {}, {}
                 for i = toolIdx + 1, args.n do
                     local v = args[i]
@@ -763,17 +763,26 @@ do
                 local oi, di
                 for _, i in ipairs(vecs) do
                     local v = args[i]
-                    if not oi and (v - origin).Magnitude < 8 then
+                    if not oi and (v - camPos).Magnitude < 8 then
                         oi = i
                     elseif not di and v.Magnitude < 2 then
                         di = i
                     end
                 end
-                if not di and #vecs >= 1 and args[vecs[1]].Magnitude < 2 then
+                if not di and oi then
+                    for _, i in ipairs(vecs) do
+                        if i > oi then di = i break end
+                    end
+                end
+                if not di and #vecs >= 1 and vecs[1] ~= oi and args[vecs[1]].Magnitude < 2 then
                     di = vecs[1]
                 end
+                local origin = (oi and args[oi]) or camPos
+                local point = a305(target)
+                local delta = point - origin
+                if delta.Magnitude < 0.05 then return nil, nil, false end
+                local dir = delta.Unit
                 local changed = false
-                if oi then args[oi] = origin; changed = true end
                 if di then args[di] = dir; changed = true end
                 if #cfs > 0 then
                     args[cfs[1]] = CFrame.lookAt(origin, point)
@@ -786,10 +795,12 @@ do
                         args[i] = target
                         changed = true
                         changedHit = true
-                        if i + 1 <= args.n and typeof(args[i + 1]) == "Vector3" then
-                            args[i + 1] = point
+                        if i + 1 <= args.n then
+                            local nv = args[i + 1]
+                            if nv == nil or nv == false or typeof(nv) == "Vector3" then
+                                args[i + 1] = point
+                            end
                         end
-                        break
                     end
                 end
                 if not changedHit and args.n >= toolIdx + 4 then
@@ -803,7 +814,9 @@ do
                 end
                 if #vecs >= 1 then
                     local last = vecs[#vecs]
-                    if last ~= oi and last ~= di and (args[last] - origin).Magnitude > 5 then
+                    local lv = args[last]
+                    if last ~= oi and last ~= di and typeof(lv) == "Vector3"
+                        and lv.Magnitude > 8 and (lv - origin).Magnitude > 5 then
                         args[last] = point
                         changed = true
                     end
@@ -814,6 +827,15 @@ do
                 local m = getnamecallmethod and getnamecallmethod() or ""
                 if (m == "FireServer" or m == "InvokeServer") and shotRemote(self) then
                     local args = table.pack(...)
+                    pcall(function()
+                        SHOTFX.seen = SHOTFX.seen or setmetatable({}, { __mode = "k" })
+                        if not SHOTFX.seen[self] then
+                            SHOTFX.seen[self] = true
+                            local ts = {}
+                            for i = 1, math.min(args.n, 8) do ts[i] = typeof(args[i]) end
+                            print("[quoin] remote:", self:GetFullName(), table.concat(ts, ", "))
+                        end
+                    end)
                     local toolIdx = shotInfo(self, args)
                     if toolIdx then
                         local tool = toolIdx > 0 and args[toolIdx] or (g.Character and g.Character:FindFirstChildOfClass("Tool"))
@@ -832,6 +854,10 @@ do
                                     end
                                     break
                                 end
+                            end
+                            if changed and target and not SHOTFX.rewroteOnce then
+                                SHOTFX.rewroteOnce = true
+                                pcall(function() print("[quoin] silent rewrite:", target:GetFullName()) end)
                             end
                             local res
                             if changed then
