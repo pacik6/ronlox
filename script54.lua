@@ -823,20 +823,65 @@ do
                 end
                 return target, dir, changed
             end
+            local camState = { before = nil, cam = nil }
+            local function restoreCamNow()
+                if not camState.before then return end
+                local before, cam = camState.before, camState.cam
+                camState.before, camState.cam = nil, nil
+                if cam and cam.Parent and cam == workspace.CurrentCamera then
+                    pcall(function() cam.CFrame = before end)
+                end
+            end
             local wrapper = nc(function(self, ...)
                 local m = getnamecallmethod and getnamecallmethod() or ""
+                if (m == "Fire" or m == "Invoke") and (a38.a43 or a38.a39) then
+                    local okName, nm = pcall(function() return self.Name end)
+                    if okName and nm and (nm == "KazanSPHControl" or string.find(string.lower(nm), "sph", 1, true)) then
+                        local targs = table.pack(...)
+                        if targs[1] == "trigger" then
+                            local target = a260()
+                            local cam = workspace.CurrentCamera
+                            if target and cam then
+                                local before = cam.CFrame
+                                local point = a305(target)
+                                if (point - before.Position).Magnitude > 0.05 then
+                                    if not SHOTFX.triggerOnce then
+                                        SHOTFX.triggerOnce = true
+                                        pcall(function() print("[quoin] trigger cam:", target:GetFullName()) end)
+                                    end
+                                    if not camState.before then
+                                        camState.before = before
+                                        camState.cam = cam
+                                    end
+                                    pcall(function() cam.CFrame = CFrame.lookAt(before.Position, point) end)
+                                    local shotsBefore = SHOTFX.remoteShots or 0
+                                    local res = table.pack(pcall(old, self, ...))
+                                    if (SHOTFX.remoteShots or 0) > shotsBefore then
+                                        restoreCamNow()
+                                    else
+                                        task.delay(0.03, restoreCamNow)
+                                    end
+                                    if res[1] then
+                                        return table.unpack(res, 2, res.n)
+                                    end
+                                    error(res[2], 0)
+                                end
+                            end
+                        end
+                    end
+                end
                 if (m == "FireServer" or m == "InvokeServer") and shotRemote(self) then
                     local args = table.pack(...)
+                    local toolIdx = shotInfo(self, args)
                     pcall(function()
                         SHOTFX.seen = SHOTFX.seen or setmetatable({}, { __mode = "k" })
                         if not SHOTFX.seen[self] then
                             SHOTFX.seen[self] = true
                             local ts = {}
                             for i = 1, math.min(args.n, 8) do ts[i] = typeof(args[i]) end
-                            print("[quoin] remote:", self:GetFullName(), table.concat(ts, ", "))
+                            print("[quoin] remote:", self:GetFullName(), table.concat(ts, ", "), "shot=" .. tostring(toolIdx))
                         end
                     end)
-                    local toolIdx = shotInfo(self, args)
                     if toolIdx then
                         local tool = toolIdx > 0 and args[toolIdx] or (g.Character and g.Character:FindFirstChildOfClass("Tool"))
                         if tool and tool.Parent == g.Character then
@@ -871,6 +916,25 @@ do
                             pcall(SHOTFX.fire, changed and target or nil, fxDir, hitPos, hitPart)
                             return table.unpack(res, 1, res.n)
                         end
+                    end
+                end
+                if (m == "FireServer" or m == "InvokeServer") and not shotRemote(self) then
+                    local args = table.pack(...)
+                    local look = false
+                    for i = 1, math.min(args.n, 8) do
+                        local t = typeof(args[i])
+                        if t == "Vector3" or t == "CFrame" then look = true break end
+                    end
+                    if look then
+                        pcall(function()
+                            SHOTFX.skipSeen = SHOTFX.skipSeen or setmetatable({}, { __mode = "k" })
+                            if not SHOTFX.skipSeen[self] then
+                                SHOTFX.skipSeen[self] = true
+                                local ts = {}
+                                for i = 1, math.min(args.n, 8) do ts[i] = typeof(args[i]) end
+                                print("[quoin] skip remote:", self:GetFullName(), table.concat(ts, ", "))
+                            end
+                        end)
                     end
                 end
                 if os.clock() < (SHOTFX.gate or 0) then
